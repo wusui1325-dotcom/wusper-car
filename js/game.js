@@ -1,4 +1,4 @@
-// game.js — Main 3D Driving Engine, Physics, Modes, Camera, HUD, Radar & UI Controller
+// game.js — Main 3D Driving Engine, Physics, Multi-Touch Controller, Modes, Camera, HUD & Radar
 import * as THREE from '../assets/three.module.min.js';
 import { CARS, PAINT_COLORS, UNDERGLOW_COLORS, getCarSpec, buildPlayerCar, buildTrafficVehicle } from './cars.js';
 import { World, ROAD_WIDTH, LANE_CENTERS, THEME_ORDER } from './world.js';
@@ -6,6 +6,15 @@ import { SoundEngine, RADIO_STATIONS } from './audio.js';
 import { loadSave, persistSave, checkAchievements, ACHIEVEMENTS, I18N } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
+const ACTIONS = ['left', 'right', 'up', 'down', 'drift', 'nitro'];
+
+function vibrate(ms) {
+  try {
+    if (navigator.vibrate) navigator.vibrate(ms);
+  } catch {
+    // ignore unsupported environments
+  }
+}
 
 class WusperCarGame {
   constructor() {
@@ -18,8 +27,12 @@ class WusperCarGame {
     this.camMode = 0; // 0 chase, 1 hood, 2 top
     this.headlightsOn = true;
 
-    // Input state
-    this.keys = { left: false, right: false, up: false, down: false, drift: false, nitro: false };
+    // Separate keyboard & touch input states so they never conflict
+    this.kbKeys = { left: false, right: false, up: false, down: false, drift: false, nitro: false };
+    this.touchKeys = { left: false, right: false, up: false, down: false, drift: false, nitro: false };
+    this.mousePointers = new Map(); // pointerId -> action (for non-touch pointer fallback)
+
+    this.hasTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || window.matchMedia('(pointer: coarse)').matches;
 
     // Three.js core
     this.renderer = new THREE.WebGLRenderer({ canvas: $('game-canvas'), antialias: true, powerPreference: 'high-performance' });
@@ -55,6 +68,7 @@ class WusperCarGame {
 
     this.bindUI();
     this.bindInputs();
+    this.updateTouchVisibility();
     this.applyLanguage();
     this.renderGarageUI();
 
@@ -62,6 +76,27 @@ class WusperCarGame {
     this.menuOrbitAngle = 0;
     window.addEventListener('resize', () => this.onResize());
     requestAnimationFrame((t) => this.loop(t));
+  }
+
+  isActive(action) {
+    return this.kbKeys[action] || this.touchKeys[action];
+  }
+
+  clearAllInputs() {
+    for (const a of ACTIONS) {
+      this.kbKeys[a] = false;
+      this.touchKeys[a] = false;
+    }
+    this.mousePointers.clear();
+    document.querySelectorAll('.tc-btn.pressed').forEach((el) => el.classList.remove('pressed'));
+  }
+
+  updateTouchVisibility() {
+    const mode = this.save.settings.touchMode || 'auto';
+    const show = mode === 'on' || (mode === 'auto' && this.hasTouch);
+    document.body.classList.toggle('touch-enabled', show);
+    const btn = $('hud-touch-btn');
+    if (btn) btn.classList.toggle('active', show);
   }
 
   t(key) {
@@ -96,7 +131,6 @@ class WusperCarGame {
     this.timeLeft = this.mode === 'timeattack' ? 45 : 0;
     this.spawnTimer = 0.6;
     this.pickupTimer = 1.0;
-    this.checkpointDist = 420;
     this.particleAccum = 0;
   }
 
@@ -121,7 +155,6 @@ class WusperCarGame {
   }
 
   startGame() {
-    // Verify car unlock (in cruise mode all cars are playable as test-drive!)
     const spec = getCarSpec(this.save.selectedCar);
     if (this.save.selectedMode !== 'cruise' && !this.save.unlockedCars.includes(spec.id)) {
       this.toast(this.save.settings.lang === 'en' ? 'Unlock this car first or use Free Cruise!' : '請先解鎖此車款，或切換至「自由巡航」免費試駕！', '#f43f5e');
@@ -130,6 +163,7 @@ class WusperCarGame {
 
     this.sound.init();
     this.sound.playClick();
+    this.clearAllInputs();
     this.clearWorldEntities();
     this.resetRunVars();
     this.rebuildPlayerCar();
@@ -139,6 +173,7 @@ class WusperCarGame {
     $('menu-overlay').classList.add('hidden');
     $('pause-overlay').classList.add('hidden');
     $('gameover-overlay').classList.add('hidden');
+    $('drift-banner').classList.add('hidden');
     $('hud').classList.remove('hidden');
     $('touch-controls').classList.remove('hidden');
     $('hud-time-wrap').classList.toggle('hidden', this.mode !== 'timeattack');
@@ -148,6 +183,7 @@ class WusperCarGame {
     if (this.mode === 'timeattack') {
       this.spawnCheckpoint(-190);
     }
+    this.updateTouchVisibility();
     this.updateRadioLabel();
     this.updateShieldUI();
   }
@@ -155,7 +191,9 @@ class WusperCarGame {
   pauseGame() {
     if (this.state !== 'playing') return;
     this.state = 'paused';
+    this.clearAllInputs();
     this.sound.updateDriving(0, 0, false, false, false);
+    $('drift-banner').classList.add('hidden');
     $('pause-overlay').classList.remove('hidden');
   }
 
@@ -168,6 +206,7 @@ class WusperCarGame {
 
   backToMenu() {
     this.state = 'menu';
+    this.clearAllInputs();
     this.clearWorldEntities();
     this.sound.updateDriving(0, 0, false, false, false);
     this.playerCar.root.position.set(0, 0, 0);
@@ -176,6 +215,7 @@ class WusperCarGame {
     this.playerCar.flameGroup.visible = false;
     $('hud').classList.add('hidden');
     $('touch-controls').classList.add('hidden');
+    $('drift-banner').classList.add('hidden');
     $('pause-overlay').classList.add('hidden');
     $('gameover-overlay').classList.add('hidden');
     $('speed-lines').style.opacity = '0';
@@ -186,8 +226,11 @@ class WusperCarGame {
   endGame(reason = 'crashed') {
     if (this.state === 'gameover') return;
     this.state = 'gameover';
+    this.clearAllInputs();
     this.sound.updateDriving(0, 0, false, false, false);
     $('speed-lines').style.opacity = '0';
+    $('drift-banner').classList.add('hidden');
+    $('touch-controls').classList.add('hidden');
 
     const finalScore = Math.floor(this.score);
     const distKm = this.distanceM / 1000;
@@ -268,14 +311,12 @@ class WusperCarGame {
   spawnTraffic() {
     const laneIdx = Math.floor(Math.random() * LANE_CENTERS.length);
     const laneX = LANE_CENTERS[laneIdx];
-    // Avoid overlapping newly spawned vehicles
     for (const v of this.traffic) {
       if (Math.abs(v.mesh.position.x - laneX) < 2.2 && v.mesh.position.z < -150) return;
     }
     const r = Math.random();
     const type = r < 0.18 ? 'truck' : r < 0.36 ? 'taxi' : 'sedan';
     const veh = buildTrafficVehicle(type);
-    // Left two lanes slightly faster or oncoming? Keep all same-direction highway for exciting weaving, left lanes faster
     const laneSpeed = laneIdx < 2 ? 75 + Math.random() * 40 : 105 + Math.random() * 45;
     veh.mesh.position.set(laneX, 0, -210 - Math.random() * 40);
     this.scene.add(veh.mesh);
@@ -330,7 +371,6 @@ class WusperCarGame {
   }
 
   stepPlaying(dt) {
-    // Mode timer
     if (this.mode === 'timeattack') {
       this.timeLeft -= dt;
       if (this.timeLeft <= 0) {
@@ -340,8 +380,15 @@ class WusperCarGame {
       }
     }
 
+    const inpLeft = this.isActive('left');
+    const inpRight = this.isActive('right');
+    const inpDown = this.isActive('down');
+    const inpUp = this.isActive('up') || (this.save.settings.autoGas && !inpDown);
+    const inpDrift = this.isActive('drift');
+    const inpNitro = this.isActive('nitro');
+
     // Nitro logic
-    const wantsNitro = this.keys.nitro && this.nitro > 4 && this.speedKmh > 60;
+    const wantsNitro = inpNitro && this.nitro > 4 && this.speedKmh > 60;
     this.isNitro = wantsNitro;
     if (this.isNitro) {
       this.nitro = Math.max(0, this.nitro - 28 * dt);
@@ -352,12 +399,11 @@ class WusperCarGame {
     // Longitudinal acceleration
     const maxSpd = this.carSpec.topSpeed * (this.isNitro ? 1.24 : 1.0);
     const baseAccel = 72 * this.carSpec.accel * (this.isNitro ? 1.85 : 1.0);
-    if (this.keys.up || this.isNitro) {
+    if (inpUp || this.isNitro) {
       this.speedKmh += baseAccel * dt * (1 - (this.speedKmh / (maxSpd * 1.18)) * 0.65);
-    } else if (this.keys.down) {
+    } else if (inpDown) {
       this.speedKmh -= 155 * dt;
     } else {
-      // Gentle auto-cruise coasting
       const coastTarget = 85;
       if (this.speedKmh > coastTarget) this.speedKmh -= 28 * dt;
       else this.speedKmh += 18 * dt;
@@ -369,8 +415,8 @@ class WusperCarGame {
     const speedRatio = this.speedKmh / this.carSpec.topSpeed;
 
     // Steering + Drift physics
-    const steerInput = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
-    this.isDrifting = this.keys.drift && Math.abs(steerInput) > 0 && this.speedKmh > 75;
+    const steerInput = (inpRight ? 1 : 0) - (inpLeft ? 1 : 0);
+    this.isDrifting = inpDrift && Math.abs(steerInput) > 0 && this.speedKmh > 75;
 
     const steerRate = (13.5 + speedRatio * 5.5) * this.carSpec.handling * (this.isDrifting ? 1.28 : 1.0);
     const targetLatVel = steerInput * steerRate;
@@ -386,18 +432,24 @@ class WusperCarGame {
       this.world.spawnParticle(this.playerX + Math.sign(this.playerX) * 1.0, 0.4, 0, 'spark');
     }
 
-    // Drift yaw & score
+    // Drift yaw & live banner
     const targetDrift = this.isDrifting ? -steerInput * 0.38 : -steerInput * 0.11;
     this.driftAngle = THREE.MathUtils.lerp(this.driftAngle, targetDrift, Math.min(1, dt * 7.5));
 
+    const driftBanner = $('drift-banner');
     if (this.isDrifting) {
       const gained = speedMs * 2.4 * this.carSpec.driftBonus * dt * (this.mode === 'drift' ? 2.2 : 1.0);
       this.activeDriftPts += gained;
       this.driftScore += gained;
       this.score += gained * this.combo;
 
+      if (this.activeDriftPts > 20) {
+        driftBanner.textContent = `💨 DRIFT +${Math.floor(this.activeDriftPts)}`;
+        driftBanner.classList.remove('hidden');
+      }
+
       this.particleAccum += dt;
-      if (this.particleAccum > 0.032) {
+      if (this.particleAccum > 0.036) {
         this.particleAccum = 0;
         this.world.spawnParticle(this.playerX - 0.75, 0.22, 1.5, 'smoke');
         this.world.spawnParticle(this.playerX + 0.75, 0.22, 1.5, 'smoke');
@@ -405,10 +457,11 @@ class WusperCarGame {
           this.world.spawnParticle(this.playerX + (Math.random() - 0.5) * 1.4, 0.2, 1.7, 'spark');
         }
       }
-    } else if (this.activeDriftPts > 80) {
-      this.toast(`💨 DRIFT +${Math.floor(this.activeDriftPts)}`, '#f59e0b');
-      this.activeDriftPts = 0;
     } else {
+      driftBanner.classList.add('hidden');
+      if (this.activeDriftPts > 80) {
+        this.toast(`💨 DRIFT +${Math.floor(this.activeDriftPts)}`, '#f59e0b');
+      }
       this.activeDriftPts = 0;
     }
 
@@ -428,21 +481,19 @@ class WusperCarGame {
     this.playerCar.bodyGroup.rotation.z = THREE.MathUtils.lerp(this.playerCar.bodyGroup.rotation.z, -steerInput * 0.065, dt * 8);
     this.playerCar.bodyGroup.rotation.x = THREE.MathUtils.lerp(
       this.playerCar.bodyGroup.rotation.x,
-      this.keys.down ? 0.045 : this.isNitro ? -0.04 : 0,
+      inpDown ? 0.045 : this.isNitro ? -0.04 : 0,
       dt * 8
     );
-    this.playerCar.tailMat.emissiveIntensity = this.keys.down ? 3.8 : 1.4;
+    this.playerCar.tailMat.emissiveIntensity = inpDown ? 3.8 : 1.4;
     this.playerCar.flameGroup.visible = this.isNitro;
     if (this.isNitro) {
       const fScale = 0.85 + Math.random() * 0.5;
       this.playerCar.flames.forEach((f) => f.scale.set(1, fScale, 1));
     }
 
-    // Spin wheels & turn front wheels
     for (const w of this.playerCar.wheels) w.rotation.x -= speedMs * dt * 2.2;
     for (const fp of this.playerCar.frontPivots) fp.rotation.y = -steerInput * 0.32;
 
-    // Invulnerability blink
     if (this.invulnTimer > 0) {
       this.invulnTimer -= dt;
       this.playerCar.bodyGroup.visible = Math.floor(this.invulnTimer * 16) % 2 === 0;
@@ -450,7 +501,6 @@ class WusperCarGame {
       this.playerCar.bodyGroup.visible = true;
     }
 
-    // Update world
     this.world.update(dt, speedMs);
 
     // Spawn traffic
@@ -468,7 +518,7 @@ class WusperCarGame {
       this.spawnPickup();
     }
 
-    // Update traffic & check collisions / near-misses
+    // Update traffic & collisions / near-misses
     for (let i = this.traffic.length - 1; i >= 0; i--) {
       const v = this.traffic[i];
       const relSpeedMs = (this.speedKmh - v.speedKmh) / 3.6;
@@ -485,22 +535,22 @@ class WusperCarGame {
       const hitX = v.halfWidth + this.playerCar.halfWidth - 0.25;
       const hitZ = v.halfLength + this.playerCar.halfLength - 0.35;
 
-      // Collision check
       if (dx < hitX && dz < hitZ) {
         if (this.mode === 'cruise') {
-          // Gentle bounce in Free Cruise
           this.playerX += (this.playerX < v.mesh.position.x ? -1 : 1) * 1.4;
           this.speedKmh = Math.max(55, this.speedKmh * 0.72);
           this.shakeTimer = 0.22;
           this.sound.playCrash();
+          vibrate(35);
         } else if (this.invulnTimer <= 0) {
           this.shield -= 1;
           this.updateShieldUI();
           this.sound.playCrash();
+          vibrate([45, 30, 70]);
           this.shakeTimer = 0.42;
           this.combo = 1;
           this.comboTimer = 0;
-          for (let k = 0; k < 12; k++) {
+          for (let k = 0; k < 10; k++) {
             this.world.spawnParticle(this.playerX, 0.8, -1.2, 'spark');
           }
           if (this.shield <= 0) {
@@ -513,7 +563,6 @@ class WusperCarGame {
           }
         }
       } else if (!v.nearMissed && v.mesh.position.z > 1.5 && dx < hitX + 1.45 && this.speedKmh > 105) {
-        // Near miss!
         v.nearMissed = true;
         this.nearMisses += 1;
         this.combo = Math.min(10, this.combo + 1);
@@ -523,6 +572,7 @@ class WusperCarGame {
         this.score += pts;
         this.nitro = Math.min(100, this.nitro + 12);
         this.sound.playNearMiss(this.combo);
+        vibrate(18);
         this.toast(`⚡ NEAR MISS +${pts} (x${this.combo})`, '#38bdf8');
       }
     }
@@ -550,6 +600,7 @@ class WusperCarGame {
           this.sound.playCoin();
           this.toast('⚡ NITRO +38%', '#38bdf8');
         }
+        vibrate(14);
         this.scene.remove(p.mesh);
         this.pickups.splice(i, 1);
       }
@@ -565,6 +616,7 @@ class WusperCarGame {
           this.timeLeft += 15;
           this.score += 500;
           this.sound.playCheckpoint();
+          vibrate(28);
           this.toast('🏁 CHECKPOINT +15s!', '#22c55e');
           this.spawnCheckpoint(-230);
         }
@@ -603,17 +655,14 @@ class WusperCarGame {
       this.camera.lookAt(this.playerX * 0.4, 0, -14);
     }
 
-    // Speed lines intensity
     const slOpacity = this.isNitro ? 0.65 : Math.max(0, (speedRatio - 0.72) * 1.4);
     $('speed-lines').style.opacity = slOpacity.toFixed(2);
 
-    // Gear & RPM calculation
     const gear = Math.min(6, Math.max(1, Math.floor(this.speedKmh / 52) + 1));
     const gearFloor = (gear - 1) * 52;
     const rpmRatio = THREE.MathUtils.clamp((this.speedKmh - gearFloor) / 55, 0.15, 1.0);
     this.sound.updateDriving(speedRatio, rpmRatio, this.isDrifting, this.isNitro, true);
 
-    // Update HUD DOM
     const displaySpd = this.save.settings.unit === 'mph' ? Math.round(this.speedKmh * 0.621371) : Math.round(this.speedKmh);
     $('hud-speed').textContent = String(displaySpd);
     $('hud-unit').textContent = this.save.settings.unit === 'mph' ? 'MPH' : 'KM/H';
@@ -635,7 +684,6 @@ class WusperCarGame {
       comboEl.classList.add('hidden');
     }
 
-    // Render mini-radar
     if (this.save.settings.showRadar && this.radarCtx) {
       this.drawRadar();
     }
@@ -647,7 +695,6 @@ class WusperCarGame {
     const h = this.radarCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Road lane dividers
     ctx.strokeStyle = 'rgba(148,163,184,0.22)';
     ctx.lineWidth = 1;
     for (let i = 1; i < 4; i++) {
@@ -658,7 +705,6 @@ class WusperCarGame {
       ctx.stroke();
     }
 
-    // Traffic blips
     for (const v of this.traffic) {
       if (v.mesh.position.z > 12 || v.mesh.position.z < -160) continue;
       const rx = ((v.mesh.position.x + ROAD_WIDTH / 2) / ROAD_WIDTH) * w;
@@ -667,7 +713,6 @@ class WusperCarGame {
       ctx.fillRect(rx - 4, ry - 6, 8, 12);
     }
 
-    // Pickups
     for (const p of this.pickups) {
       if (p.mesh.position.z > 8 || p.mesh.position.z < -160) continue;
       const rx = ((p.mesh.position.x + ROAD_WIDTH / 2) / ROAD_WIDTH) * w;
@@ -678,7 +723,6 @@ class WusperCarGame {
       ctx.fill();
     }
 
-    // Player blip
     const px = ((this.playerX + ROAD_WIDTH / 2) / ROAD_WIDTH) * w;
     ctx.fillStyle = '#22d3ee';
     ctx.beginPath();
@@ -696,7 +740,6 @@ class WusperCarGame {
     if (this.state === 'playing') {
       this.stepPlaying(dt);
     } else if (this.state === 'menu') {
-      // Live 3D showcase orbit in Garage!
       this.menuOrbitAngle += dt * 0.36;
       this.world.update(dt, 14);
       for (const w of this.playerCar.wheels) w.rotation.x -= dt * 10;
@@ -738,20 +781,20 @@ class WusperCarGame {
   }
 
   bindInputs() {
-    const setKey = (code, pressed) => {
-      if (code === 'ArrowLeft' || code === 'KeyA') this.keys.left = pressed;
-      if (code === 'ArrowRight' || code === 'KeyD') this.keys.right = pressed;
-      if (code === 'ArrowUp' || code === 'KeyW') this.keys.up = pressed;
-      if (code === 'ArrowDown' || code === 'KeyS') this.keys.down = pressed;
-      if (code === 'Space') this.keys.drift = pressed;
-      if (code === 'ShiftLeft' || code === 'ShiftRight') this.keys.nitro = pressed;
+    const setKb = (code, pressed) => {
+      if (code === 'ArrowLeft' || code === 'KeyA') this.kbKeys.left = pressed;
+      if (code === 'ArrowRight' || code === 'KeyD') this.kbKeys.right = pressed;
+      if (code === 'ArrowUp' || code === 'KeyW') this.kbKeys.up = pressed;
+      if (code === 'ArrowDown' || code === 'KeyS') this.kbKeys.down = pressed;
+      if (code === 'Space') this.kbKeys.drift = pressed;
+      if (code === 'ShiftLeft' || code === 'ShiftRight') this.kbKeys.nitro = pressed;
     };
 
     window.addEventListener('keydown', (e) => {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
       }
-      setKey(e.code, true);
+      setKb(e.code, true);
       if (e.repeat) return;
 
       if (this.state === 'playing') {
@@ -773,25 +816,113 @@ class WusperCarGame {
       }
     });
 
-    window.addEventListener('keyup', (e) => setKey(e.code, false));
+    window.addEventListener('keyup', (e) => setKb(e.code, false));
 
-    // Touch controls binding
-    const bindHold = (id, prop) => {
-      const el = $(id);
-      if (!el) return;
-      const on = (e) => { e.preventDefault(); this.keys[prop] = true; el.classList.add('pressed'); };
-      const off = (e) => { e.preventDefault(); this.keys[prop] = false; el.classList.remove('pressed'); };
-      el.addEventListener('pointerdown', on);
-      el.addEventListener('pointerup', off);
-      el.addEventListener('pointerleave', off);
-      el.addEventListener('pointercancel', off);
+    // Reset stuck inputs if user switches app / loses focus
+    window.addEventListener('blur', () => this.clearAllInputs());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.clearAllInputs();
+    });
+
+    // Auto-enable touch controls the instant any touch event occurs
+    window.addEventListener('touchstart', () => {
+      if (!this.hasTouch) {
+        this.hasTouch = true;
+        this.updateTouchVisibility();
+      }
+    }, { passive: true, once: true });
+
+    // Multi-Touch Engine for #touch-controls (supports simultaneous fingers + smooth Left/Right thumb slide!)
+    const tcButtons = Array.from(document.querySelectorAll('#touch-controls .tc-btn'));
+    const steerPad = $('tc-steer-pad');
+    const pedalPad = $('tc-pedal-pad');
+
+    const syncTouchStateFromTouches = (touchList) => {
+      const next = { left: false, right: false, up: false, down: false, drift: false, nitro: false };
+      const SLOP = 14; // generous hit-slop px around each button
+
+      const steerRect = steerPad ? steerPad.getBoundingClientRect() : null;
+      const btnRects = tcButtons.map((el) => ({
+        el,
+        action: el.dataset.action,
+        rect: el.getBoundingClientRect()
+      }));
+
+      for (let i = 0; i < touchList.length; i++) {
+        const t = touchList[i];
+        const x = t.clientX;
+        const y = t.clientY;
+
+        // Smooth thumb-slide steering across the entire Left/Right pad
+        if (steerRect && x >= steerRect.left - SLOP && x <= steerRect.right + SLOP && y >= steerRect.top - SLOP && y <= steerRect.bottom + SLOP) {
+          const midX = (steerRect.left + steerRect.right) * 0.5;
+          if (x < midX) next.left = true;
+          else next.right = true;
+          continue;
+        }
+
+        // Hit-test pedal buttons (Gas / Brake / Drift / Nitro)
+        for (const b of btnRects) {
+          if (b.action === 'left' || b.action === 'right') continue;
+          const r = b.rect;
+          if (x >= r.left - SLOP && x <= r.right + SLOP && y >= r.top - SLOP && y <= r.bottom + SLOP) {
+            next[b.action] = true;
+          }
+        }
+      }
+
+      // Include any active mouse pointers (for desktop testing of touch overlay)
+      for (const act of this.mousePointers.values()) {
+        next[act] = true;
+      }
+
+      for (const a of ACTIONS) {
+        if (next[a] && !this.touchKeys[a]) vibrate(12);
+        this.touchKeys[a] = next[a];
+      }
+      for (const b of btnRects) {
+        b.el.classList.toggle('pressed', !!next[b.action]);
+      }
     };
-    bindHold('tc-left', 'left');
-    bindHold('tc-right', 'right');
-    bindHold('tc-gas', 'up');
-    bindHold('tc-brake', 'down');
-    bindHold('tc-drift', 'drift');
-    bindHold('tc-nitro', 'nitro');
+
+    const handleTouch = (e) => {
+      if (this.state !== 'playing') return;
+      e.preventDefault();
+      this.sound.init();
+      syncTouchStateFromTouches(e.touches);
+    };
+
+    [steerPad, pedalPad].forEach((pad) => {
+      if (!pad) return;
+      pad.addEventListener('touchstart', handleTouch, { passive: false });
+      pad.addEventListener('touchmove', handleTouch, { passive: false });
+      pad.addEventListener('touchend', handleTouch, { passive: false });
+      pad.addEventListener('touchcancel', handleTouch, { passive: false });
+      pad.addEventListener('contextmenu', (e) => e.preventDefault());
+    });
+
+    // Non-touch pointer fallback (mouse / pen) on touch buttons
+    tcButtons.forEach((btn) => {
+      const action = btn.dataset.action;
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch') return; // handled by TouchEvents above
+        e.preventDefault();
+        this.sound.init();
+        try { btn.setPointerCapture(e.pointerId); } catch {}
+        this.mousePointers.set(e.pointerId, action);
+        this.touchKeys[action] = true;
+        btn.classList.add('pressed');
+      });
+      const releaseMouse = (e) => {
+        if (e.pointerType === 'touch') return;
+        this.mousePointers.delete(e.pointerId);
+        const stillHeld = Array.from(this.mousePointers.values()).includes(action);
+        this.touchKeys[action] = stillHeld;
+        btn.classList.toggle('pressed', stillHeld);
+      };
+      btn.addEventListener('pointerup', releaseMouse);
+      btn.addEventListener('pointercancel', releaseMouse);
+    });
   }
 
   bindUI() {
@@ -806,6 +937,13 @@ class WusperCarGame {
     $('hud-cam-btn').addEventListener('click', () => this.cycleCamera());
     $('hud-theme-btn').addEventListener('click', () => this.cycleTheme());
     $('hud-horn-btn').addEventListener('click', () => { this.sound.init(); this.sound.playHorn(); });
+    $('hud-touch-btn').addEventListener('click', () => {
+      const currentlyOn = document.body.classList.contains('touch-enabled');
+      this.save.settings.touchMode = currentlyOn ? 'off' : 'on';
+      persistSave(this.save);
+      this.updateTouchVisibility();
+      this.toast(currentlyOn ? '🎮 觸控按鍵：關閉' : '🎮 觸控按鍵：開啟', '#38bdf8');
+    });
     $('hud-radio-btn').addEventListener('click', () => {
       this.sound.init();
       const st = this.sound.cycleStation();
@@ -814,7 +952,6 @@ class WusperCarGame {
       this.updateRadioLabel();
     });
 
-    // Language toggle
     $('btn-lang').addEventListener('click', () => {
       this.save.settings.lang = this.save.settings.lang === 'zh' ? 'en' : 'zh';
       persistSave(this.save);
@@ -822,7 +959,6 @@ class WusperCarGame {
       this.renderGarageUI();
     });
 
-    // Modal tabs: Records & Settings
     $('btn-records').addEventListener('click', () => {
       this.renderRecordsModal();
       $('records-modal').classList.remove('hidden');
@@ -835,7 +971,6 @@ class WusperCarGame {
     });
     $('btn-close-settings').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
 
-    // Settings controls
     $('set-sfx').addEventListener('input', (e) => {
       this.save.settings.sfxVolume = parseFloat(e.target.value);
       this.sound.setVolumes(this.save.settings.sfxVolume, this.save.settings.bgmVolume);
@@ -855,6 +990,15 @@ class WusperCarGame {
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, e.target.value === 'high' ? 2 : 1));
       persistSave(this.save);
     });
+    $('set-touch').addEventListener('change', (e) => {
+      this.save.settings.touchMode = e.target.value;
+      persistSave(this.save);
+      this.updateTouchVisibility();
+    });
+    $('set-autogas').addEventListener('change', (e) => {
+      this.save.settings.autoGas = e.target.checked;
+      persistSave(this.save);
+    });
     $('set-radar').addEventListener('change', (e) => {
       this.save.settings.showRadar = e.target.checked;
       persistSave(this.save);
@@ -866,6 +1010,8 @@ class WusperCarGame {
     $('set-bgm').value = String(this.save.settings.bgmVolume);
     $('set-unit').value = this.save.settings.unit;
     $('set-quality').value = this.save.settings.quality;
+    $('set-touch').value = this.save.settings.touchMode || 'auto';
+    $('set-autogas').checked = !!this.save.settings.autoGas;
     $('set-radar').checked = this.save.settings.showRadar;
   }
 
@@ -880,7 +1026,6 @@ class WusperCarGame {
   renderGarageUI() {
     $('menu-coins').textContent = this.save.coins.toLocaleString();
 
-    // Mode cards
     const modes = ['endless', 'timeattack', 'drift', 'cruise'];
     const modeIcons = { endless: '🛣️', timeattack: '⏱️', drift: '💨', cruise: '🌆' };
     $('mode-list').innerHTML = modes
@@ -899,7 +1044,6 @@ class WusperCarGame {
       });
     });
 
-    // Theme pills
     $('theme-list').innerHTML = THEME_ORDER
       .map((th) => `<button class="pill-btn ${this.save.selectedTheme === th ? 'active' : ''}" data-theme="${th}">${this.t('theme_' + th)}</button>`)
       .join('');
@@ -912,7 +1056,6 @@ class WusperCarGame {
       });
     });
 
-    // Car selector
     const lang = this.save.settings.lang;
     $('car-list').innerHTML = CARS.map((c) => {
       const owned = this.save.unlockedCars.includes(c.id);
@@ -932,7 +1075,6 @@ class WusperCarGame {
         const car = getCarSpec(btn.dataset.car);
         const owned = this.save.unlockedCars.includes(car.id);
         if (!owned && this.save.selectedCar === car.id && this.save.coins >= car.cost) {
-          // Click again to unlock!
           this.save.coins -= car.cost;
           this.save.unlockedCars.push(car.id);
           checkAchievements(this.save);
@@ -947,7 +1089,6 @@ class WusperCarGame {
       });
     });
 
-    // Selected car stat bars + unlock button
     const cur = getCarSpec(this.save.selectedCar);
     const owned = this.save.unlockedCars.includes(cur.id);
     $('car-stats').innerHTML = `
@@ -975,7 +1116,6 @@ class WusperCarGame {
       });
     }
 
-    // Paint & underglow swatches
     $('paint-swatches').innerHTML = PAINT_COLORS.map((p) =>
       `<button class="swatch ${this.save.paintColor === p.hex ? 'active' : ''}" style="background:${p.hex}" title="${p.name}" data-hex="${p.hex}"></button>`
     ).join('');

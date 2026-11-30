@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>WUSPER CAR — 3D 極速公路駕駛</title>
   <meta name="description" content="WUSPER CAR — 純前端 3D 霓虹極速公路駕駛遊戲，支援無盡車流、極限計時、甩尾大師、自由巡航、車庫改裝與合成波電台。" />
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
@@ -11,6 +11,7 @@
 <body>
   <canvas id="game-canvas"></canvas>
   <div id="speed-lines"></div>
+  <div id="drift-banner" class="hidden">💨 DRIFT +0</div>
   <div id="toast-container"></div>
 
   <!-- Garage & Main Menu Overlay -->
@@ -92,6 +93,7 @@
         <button id="hud-cam-btn" class="hud-btn">🎥 C</button>
         <button id="hud-theme-btn" class="hud-btn">🌆 T</button>
         <button id="hud-horn-btn" class="hud-btn">📣 H</button>
+        <button id="hud-touch-btn" class="hud-btn" title="切換觸控按鍵">🎮</button>
         <button id="hud-pause-btn" class="hud-btn">⏸ P</button>
       </div>
     </div>
@@ -112,17 +114,17 @@
     </div>
   </div>
 
-  <!-- Mobile / Touch Controls -->
+  <!-- Mobile / Multi-Touch Controls -->
   <div id="touch-controls" class="hidden">
-    <div class="tc-left-pad">
-      <button id="tc-left" class="tc-btn">◀</button>
-      <button id="tc-right" class="tc-btn">▶</button>
+    <div id="tc-steer-pad" class="tc-left-pad">
+      <button id="tc-left" class="tc-btn" data-action="left" type="button">◀<small>LEFT</small></button>
+      <button id="tc-right" class="tc-btn" data-action="right" type="button">▶<small>RIGHT</small></button>
     </div>
-    <div class="tc-right-pad">
-      <button id="tc-nitro" class="tc-btn tc-nitro">⚡</button>
-      <button id="tc-drift" class="tc-btn tc-drift">💨</button>
-      <button id="tc-brake" class="tc-btn">⬇</button>
-      <button id="tc-gas" class="tc-btn">⬆</button>
+    <div id="tc-pedal-pad" class="tc-right-pad">
+      <button id="tc-nitro" class="tc-btn tc-nitro" data-action="nitro" type="button">⚡<small>NITRO</small></button>
+      <button id="tc-drift" class="tc-btn tc-drift" data-action="drift" type="button">💨<small>DRIFT</small></button>
+      <button id="tc-brake" class="tc-btn tc-brake" data-action="down" type="button">⬇<small>BRAKE</small></button>
+      <button id="tc-gas" class="tc-btn tc-gas" data-action="up" type="button">⬆<small>GAS</small></button>
     </div>
   </div>
 
@@ -202,6 +204,18 @@
           <option value="high">High (Retina)</option>
           <option value="low">Performance</option>
         </select>
+      </div>
+      <div class="set-row">
+        <span>🎮 觸控按鍵顯示</span>
+        <select id="set-touch">
+          <option value="auto">自動偵測 (Auto)</option>
+          <option value="on">永遠顯示 (Always On)</option>
+          <option value="off">關閉 (Off)</option>
+        </select>
+      </div>
+      <div class="set-row">
+        <span>🚀 自動油門 (適合手機)</span>
+        <input id="set-autogas" type="checkbox" />
       </div>
       <div class="set-row">
         <span>📡 顯示前方車流雷達</span>

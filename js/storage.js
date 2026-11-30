@@ -36,9 +36,11 @@ export const DEFAULT_SAVE = {
     unit: 'kmh',
     sfxVolume: 0.7,
     bgmVolume: 0.45,
-    radioStation: 0,
+    radioStation: 1,
     quality: 'high',
-    showRadar: true
+    showRadar: true,
+    touchMode: 'auto', // auto | on | off
+    autoGas: false
   }
 };
 
@@ -137,7 +139,7 @@ export const I18N = {
     cam_hood: '低空車頭',
     cam_top: '俯視街機',
     radio_off: '電台：關閉',
-    controlsHint: 'WASD/方向鍵 駕駛 · Space 甩尾 · Shift 氮氣 · C 視角 · T 場景 · H 喇叭 · L 頭燈'
+    controlsHint: 'WASD/方向鍵 駕駛 · Space 甩尾 · Shift 氮氣 · C 視角 · T 場景 · H 喇叭 · L 頭燈（行動端支援多指滑動觸控）'
   },
   en: {
     subtitle: '3D NEON HIGHWAY DRIVING',
@@ -186,6 +188,6 @@ export const I18N = {
     cam_hood: 'Hood Cam',
     cam_top: 'Arcade Top',
     radio_off: 'Radio: OFF',
-    controlsHint: 'WASD/Arrows Drive · Space Drift · Shift Nitro · C Cam · T Theme · H Horn · L Lights'
+    controlsHint: 'WASD/Arrows Drive · Space Drift · Shift Nitro · C Cam · T Theme · H Horn · L Lights (Multi-touch ready)'
   }
 };
